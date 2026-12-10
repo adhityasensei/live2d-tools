@@ -199,6 +199,15 @@ button:disabled {
   background: #1a1a1a;
   border-radius: 8px;
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  overflow: auto;
+  padding: 0;
+}
+
+.canvas-wrapper {
+  flex: 1;
+  display: flex;
   align-items: center;
   justify-content: center;
   overflow: auto;
@@ -206,6 +215,9 @@ button:disabled {
 }
 
 .canvas {
+  display: block;
+  width: auto;
+  height: auto;
   max-width: 100%;
   max-height: 100%;
   border: 2px solid #333;

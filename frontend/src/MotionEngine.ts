@@ -12,6 +12,8 @@ export class MotionEngine {
   private headSwayOffset: { x: number; y: number } = { x: 0, y: 0 };
   private hairSwayOffset: { x: number; y: number } = { x: 0, y: 0 };
   private zoom: number = 1.0;
+  private mouthOpen: boolean = false;
+  private mouthOpenAmount: number = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -32,6 +34,11 @@ export class MotionEngine {
 
   setZoom(zoom: number) {
     this.zoom = zoom;
+  }
+
+  setMouthState(isOpen: boolean, openAmount: number) {
+    this.mouthOpen = isOpen;
+    this.mouthOpenAmount = openAmount;
   }
 
   start() {
@@ -92,11 +99,24 @@ export class MotionEngine {
 
     // Render each layer with hierarchical transforms
     for (const layer of sortedLayers) {
-      if (!layer.visible) continue;
-
-      // Handle eye blinking
-      if (layer.id === 'eyes_open' && !this.eyesOpen) continue;
-      if (layer.id === 'eyes_closed' && this.eyesOpen) continue;
+      // Compute effective visibility FIRST (before checking layer.visible)
+      let shouldRender = layer.visible;
+      
+      // Eyes: force eyes_closed visible when blinking, eyes_open when not
+      if (layer.id === 'eyes_closed') {
+        shouldRender = !this.eyesOpen;
+      } else if (layer.id === 'eyes_open') {
+        shouldRender = this.eyesOpen;
+      }
+      
+      // Mouth: force mouth_open visible when talking/open expression, mouth_closed when not
+      if (layer.id === 'mouth_open') {
+        shouldRender = this.mouthOpen;
+      } else if (layer.id === 'mouth_closed') {
+        shouldRender = !this.mouthOpen;
+      }
+      
+      if (!shouldRender) continue;
 
       this.renderLayer(layer, elapsed);
     }
@@ -110,8 +130,12 @@ export class MotionEngine {
 
     this.ctx.save();
 
-    // Apply zoom
+    // Apply zoom around canvas center
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    this.ctx.translate(w / 2, h / 2);
     this.ctx.scale(this.zoom, this.zoom);
+    this.ctx.translate(-w / 2, -h / 2);
 
     // Calculate world position based on parent hierarchy
     const worldTransform = this.getWorldTransform(layer, elapsed);
@@ -148,14 +172,19 @@ export class MotionEngine {
     let x = layer.x + layer.width * layer.pivotX;
     let y = layer.y + layer.height * layer.pivotY;
     let rotation = 0;
-    let scaleX = 1;
-    let scaleY = 1;
+    let scaleX = layer.scale ?? 1.0;
+    let scaleY = layer.scale ?? 1.0;
 
     // Apply breathing to body
     if (layer.id === 'body') {
       const breathCycle = Math.sin(elapsed * motion.breathSpeed);
-      scaleY = 1 + breathCycle * motion.breathAmp;
+      scaleY *= 1 + breathCycle * motion.breathAmp;
       y += breathCycle * motion.breathAmp * 10; // Slight vertical bob
+    }
+
+    // Apply mouth lip-sync modulation
+    if (layer.id === 'mouth_open' && this.mouthOpen) {
+      scaleY *= 0.7 + this.mouthOpenAmount * 0.6;
     }
 
     // Apply head sway
@@ -170,8 +199,11 @@ export class MotionEngine {
 
     // Apply hair lag
     if (layer.id.includes('hair')) {
-      x += this.hairSwayOffset.x;
-      y += this.hairSwayOffset.y;
+      // Keep hair_front tightly locked to head (0 extra lag)
+      // while hair_back gets full hairLag for natural flowing
+      const hairMultiplier = layer.id === 'hair_front' ? 0.0 : 1.0;
+      x += this.hairSwayOffset.x * hairMultiplier;
+      y += this.hairSwayOffset.y * hairMultiplier;
     }
 
     // Apply parent transform recursively

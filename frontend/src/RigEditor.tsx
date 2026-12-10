@@ -1,13 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { AvatarData, AvatarLayer, LoadedAvatar, Region } from './types';
+import { AvatarData, AvatarLayer, LoadedAvatar, Region, computeMouthState } from './types';
 import { MotionEngine } from './MotionEngine';
 
 interface RigEditorProps {
   initialRegions?: Region[];
   initialImageFile?: File;
+  rigLoadId?: number;
 }
 
-export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) {
+export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEditorProps) {
   const [avatarData, setAvatarData] = useState<AvatarData | null>(null);
   const [layerImages, setLayerImages] = useState<{ [key: string]: HTMLImageElement }>({});
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
@@ -15,17 +16,30 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
   const [editMode, setEditMode] = useState<'layer' | 'pivot'>('layer');
   const [isDragging, setIsDragging] = useState(false);
   const [zoom, setZoom] = useState(1.0);
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [isMicActive, setIsMicActive] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [showPivots, setShowPivots] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const motionEngineRef = useRef<MotionEngine | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const animFrameRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (initialRegions && initialImageFile) {
+    if (initialRegions && initialImageFile && rigLoadId !== undefined && rigLoadId > 0) {
       loadFromCutter(initialRegions, initialImageFile);
     }
-  }, [initialRegions, initialImageFile]);
+  }, [rigLoadId]);
 
   const loadFromCutter = async (regions: Region[], imageFile: File) => {
+    setLoadError(null);
+
     const formData = new FormData();
     formData.append('file', imageFile);
     
@@ -39,6 +53,11 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
       method: 'POST',
       body: formData,
     });
+
+    if (!response.ok) {
+      setLoadError(`Failed to cut layers: ${response.status} ${response.statusText}`);
+      return;
+    }
 
     const blob = await response.blob();
     await loadAvatarZip(blob);
@@ -115,50 +134,78 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.clearRect(0, 0, canvas.width, canvas.height);
-          // Redraw static view
+          // Redraw static view in ascending zIndex order
           const sortedLayers = [...avatarData.layers].sort((a, b) => a.zIndex - b.zIndex);
           for (const layer of sortedLayers) {
             if (!layer.visible) continue;
             const img = layerImages[layer.id];
             if (img) {
               ctx.save();
+              
+              // Apply zoom around canvas center
+              const w = canvas.width;
+              const h = canvas.height;
+              ctx.translate(w / 2, h / 2);
               ctx.scale(zoom, zoom);
+              ctx.translate(-w / 2, -h / 2);
+              
+              // Apply layer scale (centered around pivot, matching MotionEngine.ts)
+              const scale = layer.scale ?? 1.0;
+              const pivotX = layer.x + layer.width * layer.pivotX;
+              const pivotY = layer.y + layer.height * layer.pivotY;
+              
+              ctx.translate(pivotX, pivotY);
+              ctx.scale(scale, scale);
+              ctx.translate(-pivotX, -pivotY);
+              
               ctx.drawImage(img, layer.x, layer.y, layer.width, layer.height);
               ctx.restore();
             }
           }
-          // Draw pivots
-          ctx.save();
-          ctx.scale(zoom, zoom);
-          sortedLayers.forEach(layer => {
-            if (!layer.visible) return;
-            const x = layer.x + layer.width * layer.pivotX;
-            const y = layer.y + layer.height * layer.pivotY;
-            ctx.strokeStyle = '#ff0';
-            ctx.lineWidth = 2 / zoom;
-            ctx.beginPath();
-            ctx.moveTo(x - 10 / zoom, y);
-            ctx.lineTo(x + 10 / zoom, y);
-            ctx.moveTo(x, y - 10 / zoom);
-            ctx.lineTo(x, y + 10 / zoom);
-            ctx.stroke();
-            ctx.fillStyle = '#ff0';
-            ctx.font = `${12 / zoom}px sans-serif`;
-            ctx.fillText(layer.id, x + 12 / zoom, y - 5 / zoom);
-          });
-          ctx.restore();
+          // Draw pivots (only if showPivots is true)
+          if (showPivots) {
+            ctx.save();
+            const w = canvas.width;
+            const h = canvas.height;
+            ctx.translate(w / 2, h / 2);
+            ctx.scale(zoom, zoom);
+            ctx.translate(-w / 2, -h / 2);
+            sortedLayers.forEach(layer => {
+              if (!layer.visible) return;
+              const x = layer.x + layer.width * layer.pivotX;
+              const y = layer.y + layer.height * layer.pivotY;
+              ctx.strokeStyle = '#ff0';
+              ctx.lineWidth = 2 / zoom;
+              ctx.beginPath();
+              ctx.moveTo(x - 10 / zoom, y);
+              ctx.lineTo(x + 10 / zoom, y);
+              ctx.moveTo(x, y - 10 / zoom);
+              ctx.lineTo(x, y + 10 / zoom);
+              ctx.stroke();
+              ctx.fillStyle = '#ff0';
+              ctx.font = `${12 / zoom}px sans-serif`;
+              ctx.fillText(layer.id, x + 12 / zoom, y - 5 / zoom);
+            });
+            ctx.restore();
+          }
         }
       }
     }
-  }, [avatarData, zoom, isPlaying, layerImages]);
+  }, [avatarData, zoom, isPlaying, layerImages, showPivots]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!canvasRef.current || !avatarData) return;
 
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (canvas.width / rect.width);
-    const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const canvasX = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const canvasY = (e.clientY - rect.top) * (canvas.height / rect.height);
+    
+    // Transform to world coordinates (accounting for centered zoom)
+    const w = canvas.width;
+    const h = canvas.height;
+    const x = (canvasX - w / 2) / zoom + w / 2;
+    const y = (canvasY - h / 2) / zoom + h / 2;
 
     // Check if clicking on a layer (reverse order for top-most first)
     const sortedLayers = [...avatarData.layers].sort((a, b) => b.zIndex - a.zIndex);
@@ -193,8 +240,14 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
 
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (canvas.width / rect.width);
-    const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const canvasX = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const canvasY = (e.clientY - rect.top) * (canvas.height / rect.height);
+    
+    // Transform to world coordinates (accounting for centered zoom)
+    const w = canvas.width;
+    const h = canvas.height;
+    const x = (canvasX - w / 2) / zoom + w / 2;
+    const y = (canvasY - h / 2) / zoom + h / 2;
 
     setAvatarData((prev) => {
       if (!prev) return prev;
@@ -255,6 +308,179 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
     setAvatarData(assembled);
   };
 
+  // Audio lip-sync functions
+  const startAudioAnalysis = (audioSource: MediaElementAudioSourceNode | MediaStreamAudioSourceNode) => {
+    if (!audioContextRef.current) {
+      audioContextRef.current = new AudioContext();
+    }
+    
+    const analyser = audioContextRef.current.createAnalyser();
+    analyser.fftSize = 256;
+    audioSource.connect(analyser);
+    analyser.connect(audioContextRef.current.destination);
+    analyserRef.current = analyser;
+
+    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+    
+    const updateLipSync = () => {
+      if (!analyserRef.current || !motionEngineRef.current) return;
+      
+      analyserRef.current.getByteFrequencyData(dataArray);
+      const rms = Math.sqrt(dataArray.reduce((sum, val) => sum + val * val, 0) / dataArray.length) / 255;
+      
+      const mouthState = computeMouthState(rms, 0.02);
+      motionEngineRef.current.setMouthState(mouthState.isOpen, mouthState.openAmount);
+      
+      if (isAudioPlaying || isMicActive) {
+        animFrameRef.current = requestAnimationFrame(updateLipSync);
+      }
+    };
+    
+    updateLipSync();
+  };
+
+  const handleAudioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAudioFile(file);
+  };
+
+  const handlePlayAudio = async () => {
+    if (!audioFile || !audioContextRef.current) {
+      audioContextRef.current = new AudioContext();
+    }
+    
+    if (!audioElementRef.current) {
+      audioElementRef.current = new Audio(URL.createObjectURL(audioFile!));
+    }
+    
+    const audioSource = audioContextRef.current!.createMediaElementSource(audioElementRef.current);
+    startAudioAnalysis(audioSource);
+    
+    audioElementRef.current.play();
+    setIsAudioPlaying(true);
+    
+    audioElementRef.current.onended = () => {
+      setIsAudioPlaying(false);
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    };
+  };
+
+  const handleStopAudio = () => {
+    if (audioElementRef.current) {
+      audioElementRef.current.pause();
+      audioElementRef.current.currentTime = 0;
+    }
+    setIsAudioPlaying(false);
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+  };
+
+  const handleToggleMic = async () => {
+    if (isMicActive) {
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach(track => track.stop());
+      }
+      setIsMicActive(false);
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    } else {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micStreamRef.current = stream;
+        
+        if (!audioContextRef.current) {
+          audioContextRef.current = new AudioContext();
+        }
+        
+        const micSource = audioContextRef.current.createMediaStreamSource(stream);
+        startAudioAnalysis(micSource);
+        setIsMicActive(true);
+      } catch (err) {
+        console.error('Microphone access denied:', err);
+      }
+    }
+  };
+
+  // Expression presets
+  const applyExpression = (preset: 'neutral' | 'happy' | 'surprised' | 'cheer') => {
+    if (!avatarData) return;
+
+    const updates: { [key: string]: Partial<AvatarLayer> } = {};
+
+    switch (preset) {
+      case 'neutral':
+        updates['eyes_open'] = { visible: true };
+        updates['eyes_closed'] = { visible: false };
+        updates['mouth_open'] = { visible: false };
+        updates['mouth_closed'] = { visible: true };
+        setAvatarData(prev => prev ? { ...prev, motion: { ...prev.motion, breathAmp: 0.015, headSwayDeg: 2.5 } } : prev);
+        break;
+      case 'happy':
+        updates['eyes_open'] = { visible: true };
+        updates['mouth_open'] = { visible: true };
+        updates['mouth_closed'] = { visible: false };
+        setAvatarData(prev => prev ? { ...prev, motion: { ...prev.motion, breathAmp: 0.02, headSwayDeg: 3.0 } } : prev);
+        break;
+      case 'surprised':
+        updates['eyes_open'] = { visible: true };
+        updates['mouth_open'] = { visible: true };
+        updates['mouth_closed'] = { visible: false };
+        setAvatarData(prev => prev ? { ...prev, motion: { ...prev.motion, breathAmp: 0.025, headSwayDeg: 3.0 } } : prev);
+        break;
+      case 'cheer':
+        updates['eyes_open'] = { visible: true };
+        updates['mouth_open'] = { visible: true };
+        updates['mouth_closed'] = { visible: false };
+        setAvatarData(prev => prev ? { ...prev, motion: { ...prev.motion, breathAmp: 0.03, breathSpeed: 3.0, headSwayDeg: 3.5 } } : prev);
+        break;
+    }
+
+    setAvatarData(prev => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        layers: prev.layers.map(layer => updates[layer.id] ? { ...layer, ...updates[layer.id] } : layer)
+      };
+    });
+  };
+
+  // WebM export
+  const handleExportWebM = async () => {
+    if (!canvasRef.current || !motionEngineRef.current) return;
+
+    const canvas = canvasRef.current;
+    const stream = canvas.captureStream(30);
+    
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') 
+      ? 'video/webm;codecs=vp9' 
+      : 'video/webm';
+    
+    const mediaRecorder = new MediaRecorder(stream, { mimeType });
+    const chunks: Blob[] = [];
+
+    mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'avatar_loop.webm';
+      a.click();
+      URL.revokeObjectURL(url);
+      setIsRecording(false);
+    };
+
+    setIsRecording(true);
+    setIsPlaying(true);
+    motionEngineRef.current.start();
+    mediaRecorder.start();
+
+    setTimeout(() => {
+      mediaRecorder.stop();
+      motionEngineRef.current?.stop();
+      setIsPlaying(false);
+    }, 3000);
+  };
+
   const handleExport = async () => {
     if (!avatarData) return;
 
@@ -289,6 +515,29 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
     URL.revokeObjectURL(url);
   };
 
+  const handleSaveToOverlay = () => {
+    if (!avatarData) return;
+
+    // Convert layer images to base64
+    const layersBase64: { [key: string]: string } = {};
+    for (const [name, img] of Object.entries(layerImages)) {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(img, 0, 0);
+      layersBase64[name] = canvas.toDataURL('image/png').split(',')[1];
+    }
+
+    const overlayData = {
+      avatar: avatarData,
+      layers: layersBase64,
+    };
+
+    localStorage.setItem('overlay_avatar', JSON.stringify(overlayData));
+    alert('Avatar saved! Open /overlay in a new window.');
+  };
+
   const selectedLayer = avatarData?.layers.find((l) => l.id === selectedLayerId);
   const availableParents = avatarData?.layers.map((l) => l.id) || [];
 
@@ -298,6 +547,11 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
         <section className="section">
           <h2>Load Avatar</h2>
           <input type="file" accept=".zip" onChange={handleLoadZip} />
+          {loadError && (
+            <p style={{ color: '#f44', fontSize: '0.85rem', marginTop: '0.5rem' }}>
+              {loadError}
+            </p>
+          )}
         </section>
 
         {avatarData && (
@@ -363,9 +617,51 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
                 <label>
                   Pivot Y: {selectedLayer.pivotY.toFixed(2)}
                 </label>
+                <label>
+                  Scale: {(selectedLayer.scale ?? 1.0).toFixed(2)}
+                  <input
+                    type="range"
+                    min="0.50"
+                    max="1.50"
+                    step="0.02"
+                    value={selectedLayer.scale ?? 1.0}
+                    onChange={(e) => updateLayer(selectedLayer.id, { scale: Number(e.target.value) })}
+                  />
+                </label>
                 <p className="hint">Click and drag pivot crosshair on canvas</p>
               </section>
             )}
+
+            <section className="section">
+              <h2>Expression Presets</h2>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                <button onClick={() => applyExpression('neutral')}>😐 Neutral</button>
+                <button onClick={() => applyExpression('happy')}>😊 Happy</button>
+                <button onClick={() => applyExpression('surprised')}>😮 Surprised</button>
+                <button onClick={() => applyExpression('cheer')}>🎉 Cheer</button>
+              </div>
+            </section>
+
+            <section className="section">
+              <h2>Audio Lip-Sync</h2>
+              <input type="file" accept="audio/*" onChange={handleAudioUpload} />
+              {audioFile && (
+                <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+                  <button onClick={handlePlayAudio} disabled={isAudioPlaying}>
+                    ▶ Play
+                  </button>
+                  <button onClick={handleStopAudio} disabled={!isAudioPlaying}>
+                    ⏹ Stop
+                  </button>
+                </div>
+              )}
+              <button 
+                onClick={handleToggleMic}
+                style={{ marginTop: '0.5rem', background: isMicActive ? '#d9534f' : '#4a90e2' }}
+              >
+                {isMicActive ? '🎤 Stop Mic' : '🎤 Start Mic'}
+              </button>
+            </section>
 
             <section className="section">
               <h2>Motion</h2>
@@ -454,6 +750,14 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
                   onChange={(e) => setZoom(Number(e.target.value))}
                 />
               </label>
+              <label className="checkbox-label" style={{ marginTop: '0.5rem' }}>
+                <input
+                  type="checkbox"
+                  checked={showPivots}
+                  onChange={(e) => setShowPivots(e.target.checked)}
+                />
+                Show Pivots
+              </label>
             </section>
 
             <section className="section">
@@ -466,6 +770,12 @@ export function RigEditor({ initialRegions, initialImageFile }: RigEditorProps) 
             <section className="section">
               <h2>Export</h2>
               <button onClick={handleExport}>Download Rigged Avatar</button>
+              <button onClick={handleExportWebM} disabled={isRecording} style={{ marginTop: '0.5rem' }}>
+                {isRecording ? '⏺ Recording...' : '🎬 Export WebM (3s)'}
+              </button>
+              <button onClick={handleSaveToOverlay} style={{ marginTop: '0.5rem' }}>
+                💾 Save to Overlay
+              </button>
             </section>
           </>
         )}

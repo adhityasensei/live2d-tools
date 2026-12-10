@@ -8,8 +8,10 @@ from typing import Dict, List, Any, Optional
 DEFAULT_HIERARCHY = {
     "body": None,
     "hips": "body",
-    "leg_l": "hips",
-    "leg_r": "hips",
+    "thigh_l": "hips",
+    "thigh_r": "hips",
+    "leg_l": "thigh_l",
+    "leg_r": "thigh_r",
     "head": "body",
     "hair_back": "head",
     "hair_front": "head",
@@ -67,26 +69,19 @@ def create_avatar_json(bounds: Dict[str, Dict[str, int]]) -> Dict[str, Any]:
     offset_x = (canvas_width - total_width * scale) / 2
     offset_y = (canvas_height - total_height * scale) / 2
     
-    # Sort layers by z-order based on typical rendering order
-    z_order_map = {
-        "hair_back": 0,
-        "hips": 1,
-        "leg_l": 2,
-        "leg_r": 3,
-        "body": 4,
-        "arm_l": 5,
-        "arm_r": 6,
-        "head": 7,
-        "eyes_closed": 8,
-        "eyes_open": 8,
-        "mouth_closed": 9,
-        "mouth_open": 9,
-        "hair_front": 10,
-    }
+    # Sort layers by z-order based on typical rendering order.
+    # arms (6/7) must be below body (8) so shoulder caps tuck behind torso;
+    # eyes (10) and mouth (11) must be above head (9) so face features render in front.
+    z_order_map = ASSEMBLE_Z_ORDER
     
     for name, region in bounds.items():
-        z_index = z_order_map.get(name, 10)
+        z_index = z_order_map.get(name, 12)
         parent = DEFAULT_HIERARCHY.get(name, None)
+        # Fall back to hips if leg_l/leg_r has no thigh_l/thigh_r in this avatar
+        if parent and parent not in bounds:
+            parent = DEFAULT_HIERARCHY.get(parent, None)
+            if parent and parent not in bounds:
+                parent = None
         
         # Default visibility: eyes_closed and mouth_open start hidden
         visible = name not in ["eyes_closed", "mouth_open"]
@@ -109,6 +104,7 @@ def create_avatar_json(bounds: Dict[str, Dict[str, int]]) -> Dict[str, Any]:
             "pivotY": 0.5,
             "parent": parent,
             "visible": visible,
+            "scale": 1.0,
         }
         layers.append(layer)
     
@@ -181,98 +177,138 @@ def validate_avatar_schema(avatar: Dict[str, Any]) -> tuple[bool, Optional[str]]
     return True, None
 
 
+
+# Canonical z-order enforced by both create_avatar_json and auto_assemble_humanoid.
+# arms (6/7) < body (8) so shoulder caps sit behind torso;
+# eyes (10) and mouth (11) > head (9) so face features render in front.
+# thighs (3/4) < hips (5) so thighs tuck behind hips/shorts;
+# legs (1/2) < thighs (3/4) so lower legs tuck behind thighs.
+ASSEMBLE_Z_ORDER = {
+    "hair_back": 0,
+    "leg_l": 1,
+    "leg_r": 2,
+    "thigh_l": 3,
+    "thigh_r": 4,
+    "hips": 5,
+    "arm_l": 6,
+    "arm_r": 7,
+    "body": 8,
+    "head": 9,
+    "eyes_closed": 10,
+    "eyes_open": 10,
+    "mouth_closed": 11,
+    "mouth_open": 11,
+    "hair_front": 12,
+}
+
+
 def auto_assemble_humanoid(layers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Auto-assemble standard humanoid layers relative to body with sensible defaults.
-    
-    Args:
-        layers: List of layer dicts with id, x, y, width, height, pivotX, pivotY
-    
-    Returns:
-        Updated layers list with assembled positions and pivots
+    Auto-assemble standard humanoid layers in strict parent-before-child order
+    so children always snap to their parent's updated position.
+    Enforces canonical zIndex values and returns layers sorted ascending by zIndex.
     """
-    # Find body layer as anchor
-    body = next((l for l in layers if l["id"] == "body"), None)
+    by_id = {l["id"]: l for l in layers}
+    body = by_id.get("body")
     if not body:
         return layers  # Can't assemble without body
-    
-    # Center body in canvas
-    canvas_center_x = 400
-    canvas_center_y = 400
-    body["x"] = canvas_center_x - body["width"] / 2
-    body["y"] = canvas_center_y - body["height"] / 2
+
+    # Pass 1: anchor body upper-center so full body + thighs + legs fit inside 800x800
+    body["x"] = 400 - body["width"] / 2
+    body["y"] = 240 - body["height"] / 2
     body["pivotX"] = 0.5
     body["pivotY"] = 0.5
-    
+
     body_top = body["y"]
     body_bottom = body["y"] + body["height"]
     body_left = body["x"]
     body_right = body["x"] + body["width"]
     body_center_x = body["x"] + body["width"] / 2
-    
-    for layer in layers:
-        lid = layer["id"]
-        
-        if lid == "body":
-            continue
-        
-        # Head: centered above body
-        if lid == "head":
-            layer["x"] = body_center_x - layer["width"] / 2
-            layer["y"] = body_top - layer["height"] * 0.9  # slight overlap
-            layer["pivotX"] = 0.5
-            layer["pivotY"] = 1.0  # pivot at neck (bottom)
-        
-        # Hair: aligned to head
-        elif lid in ["hair_front", "hair_back"]:
-            head = next((l for l in layers if l["id"] == "head"), None)
-            if head:
-                layer["x"] = head["x"] + head["width"] / 2 - layer["width"] / 2
-                layer["y"] = head["y"] - layer["height"] * 0.3  # top of head
-                layer["pivotX"] = 0.5
-                layer["pivotY"] = 0.0  # pivot at top
-        
-        # Hips: below body
-        elif lid == "hips":
-            layer["x"] = body_center_x - layer["width"] / 2
-            layer["y"] = body_bottom - layer["height"] * 0.2  # slight overlap
-            layer["pivotX"] = 0.5
-            layer["pivotY"] = 0.0  # pivot at top
-        
-        # Legs: under hips
-        elif lid in ["leg_l", "leg_r"]:
-            hips = next((l for l in layers if l["id"] == "hips"), None)
-            if hips:
-                offset = layer["width"] * 0.3
-                if lid == "leg_l":
-                    layer["x"] = hips["x"] + hips["width"] / 2 - offset - layer["width"]
-                else:
-                    layer["x"] = hips["x"] + hips["width"] / 2 + offset
-                layer["y"] = hips["y"] + hips["height"]
-                layer["pivotX"] = 0.5
-                layer["pivotY"] = 0.0  # pivot at top
-        
-        # Arms: at body shoulders
-        elif lid in ["arm_l", "arm_r"]:
-            shoulder_y = body_top + body["height"] * 0.15
-            if lid == "arm_l":
-                layer["x"] = body_left - layer["width"] * 0.7
-            else:
-                layer["x"] = body_right - layer["width"] * 0.3
-            layer["y"] = shoulder_y
-            layer["pivotX"] = 0.5
-            layer["pivotY"] = 0.0  # pivot at top (shoulder)
-        
-        # Eyes/mouth: centered on head
-        elif lid in ["eyes_open", "eyes_closed", "mouth_open", "mouth_closed"]:
-            head = next((l for l in layers if l["id"] == "head"), None)
-            if head:
-                layer["x"] = head["x"] + head["width"] / 2 - layer["width"] / 2
+
+    # Pass 2: direct children of body (head, hips, arms)
+    head = by_id.get("head")
+    if head:
+        head["x"] = body_center_x - head["width"] / 2
+        # Tuck neck cleanly: 80 % of head height sits above body top
+        head["y"] = body_top - head["height"] * 0.80
+        head["pivotX"] = 0.5
+        head["pivotY"] = 1.0
+
+    hips = by_id.get("hips")
+    if hips:
+        hips["x"] = body_center_x - hips["width"] / 2
+        hips["y"] = body_bottom - hips["height"] * 0.2
+        hips["pivotX"] = 0.5
+        hips["pivotY"] = 0.0
+
+    shoulder_y = body_top + body["height"] * 0.14
+    for side in ("l", "r"):
+        arm = by_id.get(f"arm_{side}")
+        if arm:
+            # Shoulder caps: 0.62/0.38 gives a flush overlap without crowding the waist
+            arm["x"] = (body_left - arm["width"] * 0.62) if side == "l" else (body_right - arm["width"] * 0.38)
+            arm["y"] = shoulder_y
+            arm["pivotX"] = 0.5
+            arm["pivotY"] = 0.0
+
+    # Pass 3: children of updated head & hips (hair, eyes, mouth, thighs)
+    if head:
+        head_cx = head["x"] + head["width"] / 2
+        for lid in ("hair_front", "hair_back"):
+            hair = by_id.get(lid)
+            if hair:
+                hair["x"] = head_cx - hair["width"] / 2
+                hair["y"] = head["y"] - hair["height"] * 0.06
+                hair["pivotX"] = 0.5
+                hair["pivotY"] = 0.0
+        for lid in ("eyes_open", "eyes_closed", "mouth_open", "mouth_closed"):
+            feat = by_id.get(lid)
+            if feat:
+                feat["pivotX"] = 0.5
+                feat["pivotY"] = 0.5
                 if "eyes" in lid:
-                    layer["y"] = head["y"] + head["height"] * 0.35
-                else:  # mouth
-                    layer["y"] = head["y"] + head["height"] * 0.65
-                layer["pivotX"] = 0.5
-                layer["pivotY"] = 0.5
-    
-    return layers
+                    # Cap oversized eye sprites to 68 % of head width and center
+                    if feat["width"] > head["width"] * 0.72:
+                        feat["scale"] = round((head["width"] * 0.68) / feat["width"], 2)
+                    feat["x"] = head_cx - feat["width"] / 2
+                    feat["y"] = head["y"] + head["height"] * 0.35
+                else:
+                    # Cap oversized mouth sprites to 35 % of head width
+                    if feat["width"] > head["width"] * 0.35:
+                        feat["scale"] = round((head["width"] * 0.35) / feat["width"], 2)
+                    feat["x"] = head_cx - feat["width"] / 2
+                    feat["y"] = head["y"] + head["height"] * 0.73
+
+    hip_anchor = hips or body
+    hip_cx = hip_anchor["x"] + hip_anchor["width"] / 2
+    hip_bottom = hip_anchor["y"] + hip_anchor["height"]
+    for side in ("l", "r"):
+        thigh = by_id.get(f"thigh_{side}")
+        if thigh:
+            gap = hip_anchor["width"] * 0.02
+            thigh["x"] = (hip_cx - gap - thigh["width"]) if side == "l" else (hip_cx + gap)
+            thigh["y"] = hip_bottom - thigh["height"] * 0.28
+            thigh["pivotX"] = 0.5
+            thigh["pivotY"] = 0.0
+
+    # Pass 4: lower legs anchored to updated thighs (or hips if no thighs)
+    for side in ("l", "r"):
+        leg = by_id.get(f"leg_{side}")
+        if leg:
+            thigh = by_id.get(f"thigh_{side}")
+            if thigh:
+                leg["x"] = thigh["x"] + thigh["width"] / 2 - leg["width"] / 2
+                leg["y"] = thigh["y"] + thigh["height"] * 0.9
+            else:
+                gap = hip_anchor["width"] * 0.05
+                leg["x"] = (hip_cx - gap - leg["width"]) if side == "l" else (hip_cx + gap)
+                leg["y"] = hip_bottom - leg["height"] * 0.1
+            leg["pivotX"] = 0.5
+            leg["pivotY"] = 0.0
+
+    # Pass 5: enforce canonical zIndex on every layer so the renderer
+    # always draws in the correct order regardless of prior state.
+    for layer in layers:
+        layer["zIndex"] = ASSEMBLE_Z_ORDER.get(layer["id"], 12)
+
+    return sorted(layers, key=lambda l: l["zIndex"])

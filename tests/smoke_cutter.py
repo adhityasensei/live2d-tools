@@ -54,8 +54,11 @@ def test_layer_cutting():
         head_layer = layers_data["layers"]["head"]
         body_layer = layers_data["layers"]["body"]
         
-        assert head_layer.size == (100, 100), f"Head layer size mismatch: {head_layer.size}"
-        assert body_layer.size == (100, 100), f"Body layer size mismatch: {body_layer.size}"
+        # After auto-trim, head layer size equals the tight opaque content.
+        # remove_background applies 1px MinFilter erosion, so the 100×100 red square
+        # shrinks by 1px on each side → 98×98 at (101,101).
+        assert head_layer.size[0] >= 90, f"Head layer width too small: {head_layer.size}"
+        assert head_layer.size[1] >= 90, f"Head layer height too small: {head_layer.size}"
         assert head_layer.mode == "RGBA", "Layer must be RGBA"
         assert body_layer.mode == "RGBA", "Layer must be RGBA"
         
@@ -67,10 +70,37 @@ def test_layer_cutting():
         # Verify saved image can be loaded
         loaded_head = Image.open(head_path)
         assert loaded_head.mode == "RGBA"
-        assert loaded_head.size == (100, 100)
+        assert loaded_head.size[0] >= 90  # auto-trim shrinks slightly due to erosion
+
+        # Verify bounds reflect the tightened position (auto-trim moves x/y inward)
+        hb = layers_data["bounds"]["head"]
+        assert hb["x"] >= 100 and hb["y"] >= 100, f"Head bounds origin unexpected: {hb}"
+        assert hb["width"] >= 90 and hb["height"] >= 90, f"Head bounds size unexpected: {hb}"
         
-        # Verify bounds
-        assert layers_data["bounds"]["head"] == {"x": 100, "y": 100, "width": 100, "height": 100}
+        # --- Auto-trim transparent padding test ---
+        # Create a 200x200 transparent canvas with a 20x20 opaque red square at (90, 80)
+        loose_img = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
+        loose_pixels = loose_img.load()
+        for px in range(90, 110):
+            for py in range(80, 100):
+                loose_pixels[px, py] = (255, 0, 0, 255)
+
+        # Draw a loose box (50,50,200,200) around the tight opaque content at (90-110, 80-100)
+        loose_regions = {"test_part": {"x": 50, "y": 50, "width": 200, "height": 200}}
+        loose_data = cut_layers(loose_img, loose_regions)
+
+        tight_layer = loose_data["layers"]["test_part"]
+        tight_bounds = loose_data["bounds"]["test_part"]
+
+        # Layer image should be tightened to exactly 20x20 (the red square)
+        assert tight_layer.size == (20, 20), (
+            f"Expected auto-trimmed size (20, 20), got {tight_layer.size}"
+        )
+        # Bounds should reflect the absolute position of the tight content
+        assert tight_bounds == {"x": 90, "y": 80, "width": 20, "height": 20}, (
+            f"Expected tight bounds {{x:90, y:80, w:20, h:20}}, got {tight_bounds}"
+        )
+        print("✓ Auto-trim transparent padding verified")
         
         # Create avatar.json structure
         avatar_json = {

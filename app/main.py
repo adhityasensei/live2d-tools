@@ -1,18 +1,19 @@
 """
 FastAPI backend for live2d-tools.
 """
-from fastapi import FastAPI, File, UploadFile, Form
+from fastapi import FastAPI, File, UploadFile, Form, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 import io
 import json
 import zipfile
-from typing import Optional, Dict, Any
+import asyncio
+from typing import Optional, Dict, Any, List
 from app.cutter import remove_background, cut_layers
 from app.rig import create_avatar_json, DEFAULT_HIERARCHY, DEFAULT_MOTION, auto_assemble_humanoid
 
-app = FastAPI(title="live2d-tools", version="0.2.0")
+app = FastAPI(title="live2d-tools", version="0.4.0")
 
 # CORS for local frontend dev
 app.add_middleware(
@@ -23,10 +24,66 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# WebSocket connection manager for overlay clients
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: dict):
+        for connection in self.active_connections:
+            try:
+                await connection.send_json(message)
+            except:
+                pass
+
+manager = ConnectionManager()
+
 
 @app.get("/")
 def root():
-    return {"message": "live2d-tools API — Goal 2 (Rig Editor & Motion)"}
+    return {"message": "live2d-tools API — Goal 4 (AI Assistant Companion)"}
+
+
+@app.websocket("/ws/avatar")
+async def websocket_avatar(websocket: WebSocket):
+    """WebSocket endpoint for overlay clients to receive speak events."""
+    await manager.connect(websocket)
+    try:
+        while True:
+            # Keep connection alive and listen for any client messages
+            data = await websocket.receive_text()
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+
+
+@app.post("/api/speak")
+async def api_speak(request: Dict[str, Any]):
+    """
+    Broadcast speak event to connected overlay clients.
+    
+    Accepts: { audio_url?, emotion?, text? }
+    """
+    audio_url = request.get("audio_url")
+    emotion = request.get("emotion", "neutral")
+    text = request.get("text", "")
+    
+    message = {
+        "type": "speak",
+        "audio_url": audio_url,
+        "emotion": emotion,
+        "text": text,
+    }
+    
+    await manager.broadcast(message)
+    
+    return {"status": "ok", "connected_clients": len(manager.active_connections)}
 
 
 @app.post("/api/remove-background")

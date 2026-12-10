@@ -6,19 +6,21 @@ interface LayerCutterProps {
 }
 
 const DEFAULT_LAYERS = [
-  'hair_back',
+  'head',
+  'body',
   'hips',
+  'arm_l',
+  'arm_r',
+  'thigh_l',
+  'thigh_r',
   'leg_l',
   'leg_r',
-  'body',
-  'head',
+  'hair_front',
+  'hair_back',
   'eyes_open',
   'eyes_closed',
   'mouth_closed',
   'mouth_open',
-  'hair_front',
-  'arm_l',
-  'arm_r',
 ];
 
 export function LayerCutter({ onSendToRig }: LayerCutterProps) {
@@ -31,6 +33,7 @@ export function LayerCutter({ onSendToRig }: LayerCutterProps) {
   const [currentLayer, setCurrentLayer] = useState<string>('head');
   const [isDrawing, setIsDrawing] = useState(false);
   const [startPos, setStartPos] = useState<{ x: number; y: number } | null>(null);
+  const [bgError, setBgError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
@@ -46,6 +49,8 @@ export function LayerCutter({ onSendToRig }: LayerCutterProps) {
   const handleRemoveBackground = async () => {
     if (!originalImageFile) return;
 
+    setBgError(null);
+
     const formData = new FormData();
     formData.append('file', originalImageFile);
     formData.append('tolerance', bgRemovalTolerance.toString());
@@ -54,6 +59,11 @@ export function LayerCutter({ onSendToRig }: LayerCutterProps) {
       method: 'POST',
       body: formData,
     });
+
+    if (!response.ok) {
+      setBgError(`Failed to remove background: ${response.status} ${response.statusText}`);
+      return;
+    }
 
     const blob = await response.blob();
     const newFile = new File([blob], originalImageFile.name, { type: 'image/png' });
@@ -143,7 +153,15 @@ export function LayerCutter({ onSendToRig }: LayerCutterProps) {
         height: Math.abs(height),
       };
 
-      setRegions([...regions.filter((r) => r.name !== currentLayer), newRegion]);
+      const updatedRegions = [...regions.filter((r) => r.name !== currentLayer), newRegion];
+      setRegions(updatedRegions);
+
+      // Auto-select next undrawn layer
+      const drawnLayers = new Set([...updatedRegions.map((r) => r.name)]);
+      const nextLayer = availableLayers.find((layer) => !drawnLayers.has(layer));
+      if (nextLayer) {
+        setCurrentLayer(nextLayer);
+      }
     }
 
     setIsDrawing(false);
@@ -180,6 +198,13 @@ export function LayerCutter({ onSendToRig }: LayerCutterProps) {
     canvas.height = imgRef.current.naturalHeight;
     redrawCanvas();
   };
+
+  // Redraw canvas when imageUrl updates to reflect background removal
+  React.useEffect(() => {
+    if (imageUrl && imgRef.current && imgRef.current.complete) {
+      redrawCanvas();
+    }
+  }, [imageUrl]);
 
   const handleExport = async () => {
     if (!imageFile || regions.length === 0) return;
@@ -236,6 +261,11 @@ export function LayerCutter({ onSendToRig }: LayerCutterProps) {
               </label>
               <button onClick={handleRemoveBackground}>Remove Background</button>
               <button onClick={handleResetOriginal}>Reset Original</button>
+              {bgError && (
+                <p style={{ color: '#f44', fontSize: '0.85rem', marginTop: '0.5rem' }}>
+                  {bgError}
+                </p>
+              )}
             </section>
 
             <section className="section">
@@ -280,27 +310,45 @@ export function LayerCutter({ onSendToRig }: LayerCutterProps) {
       <div className="canvas-container">
         {imageUrl && (
           <>
-            <img
-              ref={imgRef}
-              src={imageUrl}
-              alt="Character"
-              style={{ display: 'none' }}
-              onLoad={handleImageLoad}
-            />
-            <canvas
-              ref={canvasRef}
-              className="canvas"
-              onMouseDown={handleCanvasMouseDown}
-              onMouseMove={handleCanvasMouseMove}
-              onMouseUp={handleCanvasMouseUp}
-              onMouseLeave={() => {
-                if (isDrawing) {
-                  setIsDrawing(false);
-                  setStartPos(null);
-                  redrawCanvas();
-                }
-              }}
-            />
+            <div style={{
+              background: '#1a1a1a',
+              color: '#aaa',
+              padding: '0.5rem 1rem',
+              fontSize: '0.75rem',
+              lineHeight: '1.4',
+              borderBottom: '1px solid #333',
+              display: 'flex',
+              gap: '1.5rem',
+              flexWrap: 'wrap',
+            }}>
+              <span><strong style={{ color: '#6c9' }}>Head/Neck:</strong> Stop bottom edge at mid-neck (exclude collarbone/shoulders).</span>
+              <span><strong style={{ color: '#6c9' }}>Hips/Waist:</strong> Stop bottom edge at shorts/skirt hem (exclude lower skin strip).</span>
+              <span><strong style={{ color: '#6c9' }}>Thighs/Knees:</strong> Stop thigh just above knee so kneecaps don't double (or use single full leg_l/leg_r).</span>
+              <span><strong style={{ color: '#6c9' }}>Auto-Trim:</strong> Loose boxes around organic parts are fine — empty transparent margin is trimmed automatically.</span>
+            </div>
+            <div className="canvas-wrapper">
+              <img
+                ref={imgRef}
+                src={imageUrl}
+                alt="Character"
+                style={{ display: 'none' }}
+                onLoad={handleImageLoad}
+              />
+              <canvas
+                ref={canvasRef}
+                className="canvas"
+                onMouseDown={handleCanvasMouseDown}
+                onMouseMove={handleCanvasMouseMove}
+                onMouseUp={handleCanvasMouseUp}
+                onMouseLeave={() => {
+                  if (isDrawing) {
+                    setIsDrawing(false);
+                    setStartPos(null);
+                    redrawCanvas();
+                  }
+                }}
+              />
+            </div>
           </>
         )}
       </div>

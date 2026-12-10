@@ -110,6 +110,19 @@ def cut_layers(
         
         # Crop region
         layer_img = img.crop((x, y, x + w, y + h))
+
+        # Auto-trim: tighten to the non-transparent bounding box so loose
+        # user-drawn boxes around organic parts (hair, arms, eyes) produce
+        # zero-margin output images.
+        bbox = layer_img.getbbox()  # returns (bx0, by0, bx1, by1) or None
+        if bbox is not None:
+            bx0, by0, bx1, by1 = bbox
+            layer_img = layer_img.crop(bbox)
+            x = x + bx0
+            y = y + by0
+            w = bx1 - bx0
+            h = by1 - by0
+
         layers[name] = layer_img
         bounds[name] = {"x": x, "y": y, "width": w, "height": h}
     
