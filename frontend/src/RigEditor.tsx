@@ -16,6 +16,11 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
   const [editMode, setEditMode] = useState<'layer' | 'pivot'>('layer');
   const [isDragging, setIsDragging] = useState(false);
   const [zoom, setZoom] = useState(1.0);
+  const [panX, setPanX] = useState(0);
+  const [panY, setPanY] = useState(0);
+  const [isPanning, setIsPanning] = useState(false);
+  const [panStartPos, setPanStartPos] = useState<{ x: number; y: number } | null>(null);
+  const [spacePressed, setSpacePressed] = useState(false);
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [isMicActive, setIsMicActive] = useState(false);
@@ -36,6 +41,81 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
       loadFromCutter(initialRegions, initialImageFile);
     }
   }, [rigLoadId]);
+
+  // Keyboard arrow-key nudge
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Track space key for panning
+      if (e.key === ' ' && !spacePressed) {
+        setSpacePressed(true);
+        e.preventDefault();
+        return;
+      }
+
+      // Skip if focus is in an input/select/textarea
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') {
+        return;
+      }
+
+      if (!selectedLayerId || !avatarData) return;
+
+      const isArrowKey = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key);
+      if (!isArrowKey) return;
+
+      e.preventDefault();
+
+      const delta = e.shiftKey ? 5 : 1;
+
+      setAvatarData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          layers: prev.layers.map((layer) => {
+            if (layer.id !== selectedLayerId) return layer;
+
+            if (editMode === 'pivot') {
+              // Move pivot by 0.01 (or 0.05 with Shift)
+              const pivotDelta = e.shiftKey ? 0.05 : 0.01;
+              let newPivotX = layer.pivotX;
+              let newPivotY = layer.pivotY;
+
+              if (e.key === 'ArrowLeft') newPivotX = Math.max(0, layer.pivotX - pivotDelta);
+              if (e.key === 'ArrowRight') newPivotX = Math.min(1, layer.pivotX + pivotDelta);
+              if (e.key === 'ArrowUp') newPivotY = Math.max(0, layer.pivotY - pivotDelta);
+              if (e.key === 'ArrowDown') newPivotY = Math.min(1, layer.pivotY + pivotDelta);
+
+              return { ...layer, pivotX: newPivotX, pivotY: newPivotY };
+            } else {
+              // Move layer position by delta pixels
+              let newX = layer.x;
+              let newY = layer.y;
+
+              if (e.key === 'ArrowLeft') newX -= delta;
+              if (e.key === 'ArrowRight') newX += delta;
+              if (e.key === 'ArrowUp') newY -= delta;
+              if (e.key === 'ArrowDown') newY += delta;
+
+              return { ...layer, x: newX, y: newY };
+            }
+          }),
+        };
+      });
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === ' ') {
+        setSpacePressed(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [selectedLayerId, avatarData, editMode, spacePressed]);
 
   const loadFromCutter = async (regions: Region[], imageFile: File) => {
     setLoadError(null);
@@ -122,6 +202,7 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
     
     motionEngineRef.current.updateAvatarData(avatarData);
     motionEngineRef.current.setZoom(zoom);
+    motionEngineRef.current.setPan(panX, panY);
     
     if (isPlaying) {
       // Start animation
@@ -142,10 +223,10 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
             if (img) {
               ctx.save();
               
-              // Apply zoom around canvas center
+              // Apply pan and zoom around canvas center
               const w = canvas.width;
               const h = canvas.height;
-              ctx.translate(w / 2, h / 2);
+              ctx.translate(w / 2 + panX, h / 2 + panY);
               ctx.scale(zoom, zoom);
               ctx.translate(-w / 2, -h / 2);
               
@@ -167,7 +248,7 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
             ctx.save();
             const w = canvas.width;
             const h = canvas.height;
-            ctx.translate(w / 2, h / 2);
+            ctx.translate(w / 2 + panX, h / 2 + panY);
             ctx.scale(zoom, zoom);
             ctx.translate(-w / 2, -h / 2);
             sortedLayers.forEach(layer => {
@@ -191,21 +272,28 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
         }
       }
     }
-  }, [avatarData, zoom, isPlaying, layerImages, showPivots]);
+  }, [avatarData, zoom, panX, panY, isPlaying, layerImages, showPivots]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!canvasRef.current || !avatarData) return;
+
+    // Start panning if space is held or on empty canvas
+    if (spacePressed) {
+      setIsPanning(true);
+      setPanStartPos({ x: e.clientX - panX, y: e.clientY - panY });
+      return;
+    }
 
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     const canvasX = (e.clientX - rect.left) * (canvas.width / rect.width);
     const canvasY = (e.clientY - rect.top) * (canvas.height / rect.height);
     
-    // Transform to world coordinates (accounting for centered zoom)
+    // Transform to world coordinates (accounting for pan and zoom)
     const w = canvas.width;
     const h = canvas.height;
-    const x = (canvasX - w / 2) / zoom + w / 2;
-    const y = (canvasY - h / 2) / zoom + h / 2;
+    const x = (canvasX - w / 2 - panX) / zoom + w / 2;
+    const y = (canvasY - h / 2 - panY) / zoom + h / 2;
 
     // Check if clicking on a layer (reverse order for top-most first)
     const sortedLayers = [...avatarData.layers].sort((a, b) => b.zIndex - a.zIndex);
@@ -224,30 +312,66 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
           return;
         }
       } else {
-        // Layer mode: check layer bounds
+        // Layer mode: check layer bounds with alpha test
         if (x >= layer.x && x <= layer.x + layer.width &&
             y >= layer.y && y <= layer.y + layer.height) {
-          setSelectedLayerId(layer.id);
-          setIsDragging(true);
-          return;
+          
+          // Test pixel alpha for transparent parts (e.g., hair_front face cutout)
+          const img = layerImages[layer.id];
+          if (img) {
+            const localX = Math.floor(x - layer.x);
+            const localY = Math.floor(y - layer.y);
+            
+            // Create 1x1 offscreen canvas for pixel test
+            const testCanvas = document.createElement('canvas');
+            testCanvas.width = 1;
+            testCanvas.height = 1;
+            const testCtx = testCanvas.getContext('2d');
+            if (testCtx) {
+              testCtx.drawImage(img, localX, localY, 1, 1, 0, 0, 1, 1);
+              const pixel = testCtx.getImageData(0, 0, 1, 1).data;
+              const alpha = pixel[3];
+              
+              // If alpha > 15, this pixel is opaque enough to select
+              if (alpha > 15) {
+                setSelectedLayerId(layer.id);
+                setIsDragging(true);
+                return;
+              }
+              // Otherwise, continue checking layers below (for hair_front cutouts)
+            }
+          }
         }
       }
     }
+
+    // No layer hit, start panning on empty canvas
+    setIsPanning(true);
+    setPanStartPos({ x: e.clientX - panX, y: e.clientY - panY });
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDragging || !selectedLayerId || !canvasRef.current || !avatarData) return;
+    if (!canvasRef.current || !avatarData) return;
+
+    // Handle panning
+    if (isPanning && panStartPos) {
+      setPanX(e.clientX - panStartPos.x);
+      setPanY(e.clientY - panStartPos.y);
+      return;
+    }
+
+    if (!isDragging || !selectedLayerId) return;
 
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     const canvasX = (e.clientX - rect.left) * (canvas.width / rect.width);
     const canvasY = (e.clientY - rect.top) * (canvas.height / rect.height);
     
-    // Transform to world coordinates (accounting for centered zoom)
+    // Transform to world coordinates (accounting for pan and zoom)
     const w = canvas.width;
     const h = canvas.height;
-    const x = (canvasX - w / 2) / zoom + w / 2;
-    const y = (canvasY - h / 2) / zoom + h / 2;
+    const x = (canvasX - w / 2 - panX) / zoom + w / 2;
+    const y = (canvasY - h / 2 - panY) / zoom + h / 2;
 
     setAvatarData((prev) => {
       if (!prev) return prev;
@@ -273,6 +397,8 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
   };
   const handleCanvasMouseUp = () => {
     setIsDragging(false);
+    setIsPanning(false);
+    setPanStartPos(null);
   };
 
   const updateLayer = (id: string, updates: Partial<AvatarLayer>) => {
@@ -567,16 +693,17 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
                       className={`layer-item ${selectedLayerId === layer.id ? 'selected' : ''}`}
                       onClick={() => setSelectedLayerId(layer.id)}
                     >
-                      <span>{layer.id}</span>
-                      <label className="checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={layer.visible}
-                          onChange={(e) => updateLayer(layer.id, { visible: e.target.checked })}
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                        👁
-                      </label>
+                      <span className="layer-name">{layer.id}</span>
+                      <div className="layer-actions">
+                        <label className="checkbox-label" style={{ gap: 0 }}>
+                          <input
+                            type="checkbox"
+                            checked={layer.visible}
+                            onChange={(e) => updateLayer(layer.id, { visible: e.target.checked })}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        </label>
+                      </div>
                     </div>
                   ))}
               </div>
@@ -586,7 +713,7 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
               <section className="section">
                 <h2>Layer: {selectedLayer.id}</h2>
                 <label>
-                  Z-Index: {selectedLayer.zIndex}
+                  Z-Index
                   <input
                     type="number"
                     value={selectedLayer.zIndex}
@@ -594,7 +721,7 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
                   />
                 </label>
                 <label>
-                  Parent:
+                  Parent
                   <select
                     value={selectedLayer.parent || ''}
                     onChange={(e) =>
@@ -605,40 +732,46 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
                     {availableParents
                       .filter((id) => id !== selectedLayer.id)
                       .map((id) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
+                        <option key={id} value={id}>{id}</option>
                       ))}
                   </select>
                 </label>
                 <label>
-                  Pivot X: {selectedLayer.pivotX.toFixed(2)}
+                  Pivot
+                  <span style={{ fontSize: 11, color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
+                    X {selectedLayer.pivotX.toFixed(2)} · Y {selectedLayer.pivotY.toFixed(2)}
+                  </span>
                 </label>
                 <label>
-                  Pivot Y: {selectedLayer.pivotY.toFixed(2)}
+                  Scale
+                  <div className="value-row">
+                    <input
+                      type="range" min="0.10" max="2.00" step="0.01"
+                      value={selectedLayer.scale ?? 1.0}
+                      onChange={(e) => updateLayer(selectedLayer.id, { scale: Number(e.target.value) })}
+                    />
+                    <input
+                      type="number" min="0.10" max="3.00" step="0.01"
+                      style={{ width: 62, textAlign: 'right' }}
+                      value={Number((selectedLayer.scale ?? 1.0).toFixed(2))}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (!Number.isNaN(v) && v > 0) updateLayer(selectedLayer.id, { scale: v });
+                      }}
+                    />
+                  </div>
                 </label>
-                <label>
-                  Scale: {(selectedLayer.scale ?? 1.0).toFixed(2)}
-                  <input
-                    type="range"
-                    min="0.50"
-                    max="1.50"
-                    step="0.02"
-                    value={selectedLayer.scale ?? 1.0}
-                    onChange={(e) => updateLayer(selectedLayer.id, { scale: Number(e.target.value) })}
-                  />
-                </label>
-                <p className="hint">Click and drag pivot crosshair on canvas</p>
+                <p className="hint">Drag pivot crosshair on canvas · Arrow keys nudge</p>
               </section>
             )}
 
             <section className="section">
-              <h2>Expression Presets</h2>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                <button onClick={() => applyExpression('neutral')}>😐 Neutral</button>
-                <button onClick={() => applyExpression('happy')}>😊 Happy</button>
-                <button onClick={() => applyExpression('surprised')}>😮 Surprised</button>
-                <button onClick={() => applyExpression('cheer')}>🎉 Cheer</button>
+              <h2>Expressions</h2>
+              <div className="chip-grid">
+                <button className="chip" onClick={() => applyExpression('neutral')}>😐 Neutral</button>
+                <button className="chip" onClick={() => applyExpression('happy')}>😊 Happy</button>
+                <button className="chip" onClick={() => applyExpression('surprised')}>😮 Surprised</button>
+                <button className="chip" onClick={() => applyExpression('cheer')}>🎉 Cheer</button>
               </div>
             </section>
 
@@ -646,18 +779,14 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
               <h2>Audio Lip-Sync</h2>
               <input type="file" accept="audio/*" onChange={handleAudioUpload} />
               {audioFile && (
-                <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
-                  <button onClick={handlePlayAudio} disabled={isAudioPlaying}>
-                    ▶ Play
-                  </button>
-                  <button onClick={handleStopAudio} disabled={!isAudioPlaying}>
-                    ⏹ Stop
-                  </button>
+                <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.25rem' }}>
+                  <button style={{ flex: 1 }} onClick={handlePlayAudio} disabled={isAudioPlaying}>▶ Play</button>
+                  <button style={{ flex: 1 }} onClick={handleStopAudio} disabled={!isAudioPlaying}>⏹ Stop</button>
                 </div>
               )}
-              <button 
+              <button
                 onClick={handleToggleMic}
-                style={{ marginTop: '0.5rem', background: isMicActive ? '#d9534f' : '#4a90e2' }}
+                className={isMicActive ? 'mic-active' : ''}
               >
                 {isMicActive ? '🎤 Stop Mic' : '🎤 Start Mic'}
               </button>
@@ -666,91 +795,93 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
             <section className="section">
               <h2>Motion</h2>
               <label>
-                Breath Amp: {avatarData.motion.breathAmp.toFixed(3)}
-                <input
-                  type="range"
-                  min="0"
-                  max="0.05"
-                  step="0.001"
-                  value={avatarData.motion.breathAmp}
-                  onChange={(e) => updateMotion('breathAmp', Number(e.target.value))}
-                />
+                Breath Amp
+                <div className="value-row">
+                  <input type="range" min="0" max="0.05" step="0.001"
+                    value={avatarData.motion.breathAmp}
+                    onChange={(e) => updateMotion('breathAmp', Number(e.target.value))}
+                  />
+                  <span className="value-badge">{avatarData.motion.breathAmp.toFixed(3)}</span>
+                </div>
               </label>
               <label>
-                Breath Speed: {avatarData.motion.breathSpeed.toFixed(1)}
-                <input
-                  type="range"
-                  min="0.5"
-                  max="5"
-                  step="0.1"
-                  value={avatarData.motion.breathSpeed}
-                  onChange={(e) => updateMotion('breathSpeed', Number(e.target.value))}
-                />
+                Breath Speed
+                <div className="value-row">
+                  <input type="range" min="0.5" max="5" step="0.1"
+                    value={avatarData.motion.breathSpeed}
+                    onChange={(e) => updateMotion('breathSpeed', Number(e.target.value))}
+                  />
+                  <span className="value-badge">{avatarData.motion.breathSpeed.toFixed(1)}</span>
+                </div>
               </label>
               <label>
-                Head Sway: {avatarData.motion.headSwayDeg.toFixed(1)}°
-                <input
-                  type="range"
-                  min="0"
-                  max="10"
-                  step="0.5"
-                  value={avatarData.motion.headSwayDeg}
-                  onChange={(e) => updateMotion('headSwayDeg', Number(e.target.value))}
-                />
+                Head Sway
+                <div className="value-row">
+                  <input type="range" min="0" max="10" step="0.5"
+                    value={avatarData.motion.headSwayDeg}
+                    onChange={(e) => updateMotion('headSwayDeg', Number(e.target.value))}
+                  />
+                  <span className="value-badge">{avatarData.motion.headSwayDeg.toFixed(1)}°</span>
+                </div>
               </label>
               <label>
-                Blink Interval: {avatarData.motion.blinkIntervalSec.toFixed(1)}s
-                <input
-                  type="range"
-                  min="1"
-                  max="10"
-                  step="0.5"
-                  value={avatarData.motion.blinkIntervalSec}
-                  onChange={(e) => updateMotion('blinkIntervalSec', Number(e.target.value))}
-                />
+                Blink Interval
+                <div className="value-row">
+                  <input type="range" min="1" max="10" step="0.5"
+                    value={avatarData.motion.blinkIntervalSec}
+                    onChange={(e) => updateMotion('blinkIntervalSec', Number(e.target.value))}
+                  />
+                  <span className="value-badge">{avatarData.motion.blinkIntervalSec.toFixed(1)}s</span>
+                </div>
               </label>
               <label>
-                Hair Lag: {avatarData.motion.hairLag.toFixed(2)}
-                <input
-                  type="range"
-                  min="0"
-                  max="0.5"
-                  step="0.01"
-                  value={avatarData.motion.hairLag}
-                  onChange={(e) => updateMotion('hairLag', Number(e.target.value))}
-                />
+                Hair Lag
+                <div className="value-row">
+                  <input type="range" min="0" max="0.5" step="0.01"
+                    value={avatarData.motion.hairLag}
+                    onChange={(e) => updateMotion('hairLag', Number(e.target.value))}
+                  />
+                  <span className="value-badge">{avatarData.motion.hairLag.toFixed(2)}</span>
+                </div>
               </label>
             </section>
 
             <section className="section">
               <h2>Edit Mode</h2>
-              <button onClick={handleAutoAssemble}>⚡ Auto-Assemble</button>
-              <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
-                <button 
+              <button className="btn-primary" onClick={handleAutoAssemble}>⚡ Auto-Assemble</button>
+              <div className="seg-toggle">
+                <button
+                  className={editMode === 'layer' ? 'active' : ''}
                   onClick={() => setEditMode('layer')}
-                  style={{ flex: 1, background: editMode === 'layer' ? '#4a90e2' : '#555' }}
                 >
                   Move Layer
                 </button>
-                <button 
+                <button
+                  className={editMode === 'pivot' ? 'active' : ''}
                   onClick={() => setEditMode('pivot')}
-                  style={{ flex: 1, background: editMode === 'pivot' ? '#4a90e2' : '#555' }}
                 >
                   Move Pivot
                 </button>
               </div>
               <label>
-                Zoom: {zoom.toFixed(1)}x
-                <input
-                  type="range"
-                  min="0.5"
-                  max="2"
-                  step="0.1"
-                  value={zoom}
-                  onChange={(e) => setZoom(Number(e.target.value))}
-                />
+                Zoom
+                <div className="value-row">
+                  <input
+                    type="range" min="0.5" max="2" step="0.1"
+                    value={zoom}
+                    onChange={(e) => setZoom(Number(e.target.value))}
+                  />
+                  <span className="value-badge">{zoom.toFixed(1)}×</span>
+                  <button
+                    onClick={() => { setZoom(1); setPanX(0); setPanY(0); }}
+                    title="Reset View"
+                    style={{ padding: '2px 6px', fontSize: '11px', flexShrink: 0 }}
+                  >
+                    ⌂
+                  </button>
+                </div>
               </label>
-              <label className="checkbox-label" style={{ marginTop: '0.5rem' }}>
+              <label className="checkbox-label">
                 <input
                   type="checkbox"
                   checked={showPivots}
@@ -762,7 +893,7 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
 
             <section className="section">
               <h2>Preview</h2>
-              <button onClick={() => setIsPlaying(!isPlaying)}>
+              <button className="btn-primary" onClick={() => setIsPlaying(!isPlaying)}>
                 {isPlaying ? '⏸ Pause' : '▶ Play'}
               </button>
             </section>
@@ -770,12 +901,10 @@ export function RigEditor({ initialRegions, initialImageFile, rigLoadId }: RigEd
             <section className="section">
               <h2>Export</h2>
               <button onClick={handleExport}>Download Rigged Avatar</button>
-              <button onClick={handleExportWebM} disabled={isRecording} style={{ marginTop: '0.5rem' }}>
-                {isRecording ? '⏺ Recording...' : '🎬 Export WebM (3s)'}
+              <button onClick={handleExportWebM} disabled={isRecording}>
+                {isRecording ? '⏺ Recording…' : '🎬 Export WebM (3s)'}
               </button>
-              <button onClick={handleSaveToOverlay} style={{ marginTop: '0.5rem' }}>
-                💾 Save to Overlay
-              </button>
+              <button onClick={handleSaveToOverlay}>💾 Save to Overlay</button>
             </section>
           </>
         )}

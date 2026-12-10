@@ -12,6 +12,8 @@ export class MotionEngine {
   private headSwayOffset: { x: number; y: number } = { x: 0, y: 0 };
   private hairSwayOffset: { x: number; y: number } = { x: 0, y: 0 };
   private zoom: number = 1.0;
+  private panX: number = 0;
+  private panY: number = 0;
   private mouthOpen: boolean = false;
   private mouthOpenAmount: number = 0;
 
@@ -34,6 +36,11 @@ export class MotionEngine {
 
   setZoom(zoom: number) {
     this.zoom = zoom;
+  }
+
+  setPan(panX: number, panY: number) {
+    this.panX = panX;
+    this.panY = panY;
   }
 
   setMouthState(isOpen: boolean, openAmount: number) {
@@ -130,10 +137,10 @@ export class MotionEngine {
 
     this.ctx.save();
 
-    // Apply zoom around canvas center
+    // Apply pan and zoom around canvas center
     const w = this.canvas.width;
     const h = this.canvas.height;
-    this.ctx.translate(w / 2, h / 2);
+    this.ctx.translate(w / 2 + this.panX, h / 2 + this.panY);
     this.ctx.scale(this.zoom, this.zoom);
     this.ctx.translate(-w / 2, -h / 2);
 

@@ -10,7 +10,7 @@ import json
 import zipfile
 import asyncio
 from typing import Optional, Dict, Any, List
-from app.cutter import remove_background, cut_layers
+from app.cutter import remove_background, cut_layers, detect_regions
 from app.rig import create_avatar_json, DEFAULT_HIERARCHY, DEFAULT_MOTION, auto_assemble_humanoid
 
 app = FastAPI(title="live2d-tools", version="0.4.0")
@@ -102,6 +102,17 @@ async def api_remove_background(
     buf.seek(0)
     
     return StreamingResponse(buf, media_type="image/png")
+
+
+@app.post("/api/auto-detect")
+async def api_auto_detect(file: UploadFile = File(...)):
+    """Auto-detect sprite parts via connected-component analysis."""
+    img_bytes = await file.read()
+    img = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
+    
+    regions = detect_regions(img)
+    
+    return JSONResponse({"regions": regions})
 
 
 @app.post("/api/cut-layers")
