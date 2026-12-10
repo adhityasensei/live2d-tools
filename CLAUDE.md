@@ -16,6 +16,8 @@
 
 ## 3. Ponytail Rules (Always Active)
 - Solve the task with the **smallest complete change**. No speculative abstractions, no unasked features, no extra dependencies for a few lines of code.
+- **No heavy dependencies** (`scipy`, `opencv-python`, `rembg`, `torch`) when `pillow` + `numpy` already solves it in a few lines (e.g. use `PIL.ImageFilter.MinFilter` or `np.roll` for 1px defringe/erosion).
+- **Verbose installs:** Whenever installing Python/Node dependencies, pass verbose flags (`uv add -v ...` / `npm install --loglevel=verbose`) so progress logs stay visible and don't appear hung.
 - Work **one Goal at a time** from `GOALS.md`. Do not scan unrelated directories.
 - Every non-trivial backend/math change must leave one small assert-based smoke test (clean up temporary test outputs afterward).
 - Never `git commit` or `git push` unless explicitly asked.

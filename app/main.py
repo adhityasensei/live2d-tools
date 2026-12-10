@@ -1,17 +1,18 @@
 """
-FastAPI backend for live2d-tools Goal 1: Layer Cutter & Project Scaffold.
+FastAPI backend for live2d-tools.
 """
 from fastapi import FastAPI, File, UploadFile, Form
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 import io
 import json
 import zipfile
-from typing import Optional
+from typing import Optional, Dict, Any
 from app.cutter import remove_background, cut_layers
+from app.rig import create_avatar_json, DEFAULT_HIERARCHY, DEFAULT_MOTION, auto_assemble_humanoid
 
-app = FastAPI(title="live2d-tools", version="0.1.0")
+app = FastAPI(title="live2d-tools", version="0.2.0")
 
 # CORS for local frontend dev
 app.add_middleware(
@@ -25,7 +26,7 @@ app.add_middleware(
 
 @app.get("/")
 def root():
-    return {"message": "live2d-tools API — Goal 1 MVP"}
+    return {"message": "live2d-tools API — Goal 2 (Rig Editor & Motion)"}
 
 
 @app.post("/api/remove-background")
@@ -67,19 +68,8 @@ async def api_cut_layers(
             layer_img.save(layer_buf, format="PNG")
             zf.writestr(f"layers/{name}.png", layer_buf.getvalue())
         
-        # Write avatar.json
-        avatar_json = {
-            "layers": [
-                {
-                    "name": name,
-                    "file": f"layers/{name}.png",
-                    "z_order": idx,
-                    "pivot": {"x": 0.5, "y": 0.5},
-                    "bounds": layers_data["bounds"][name],
-                }
-                for idx, name in enumerate(layers_data["layers"].keys())
-            ]
-        }
+        # Write avatar.json with Goal 2 schema
+        avatar_json = create_avatar_json(layers_data["bounds"])
         zf.writestr("avatar.json", json.dumps(avatar_json, indent=2))
     
     zip_buf.seek(0)
@@ -88,3 +78,40 @@ async def api_cut_layers(
         media_type="application/zip",
         headers={"Content-Disposition": "attachment; filename=avatar.zip"},
     )
+
+
+@app.post("/api/load-avatar")
+async def api_load_avatar(file: UploadFile = File(...)):
+    """Load an existing avatar.zip and return its contents as JSON."""
+    zip_bytes = await file.read()
+    
+    result = {
+        "avatar": None,
+        "layers": {},
+    }
+    
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        # Read avatar.json
+        if "avatar.json" in zf.namelist():
+            avatar_data = zf.read("avatar.json")
+            result["avatar"] = json.loads(avatar_data)
+        
+        # Read all layer images as base64
+        import base64
+        for name in zf.namelist():
+            if name.startswith("layers/") and name.endswith(".png"):
+                layer_name = name.replace("layers/", "").replace(".png", "")
+                img_data = zf.read(name)
+                result["layers"][layer_name] = base64.b64encode(img_data).decode("utf-8")
+    
+    return JSONResponse(result)
+
+
+@app.post("/api/auto-assemble")
+async def api_auto_assemble(avatar: Dict[str, Any]):
+    """Auto-assemble humanoid layers with sensible default positions."""
+    assembled_layers = auto_assemble_humanoid(avatar["layers"])
+    return JSONResponse({
+        "layers": assembled_layers,
+        "motion": avatar.get("motion", DEFAULT_MOTION.copy()),
+    })
