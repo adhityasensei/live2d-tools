@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Web
+node_modules/
+dist/
+build/
+.vite/
+
+# Local test assets & exports (never commit large raw images/videos)
+uploads/
+outputs/
+*.webm
+*.webp
+*.mp4
+*.wav
+*.mp3
+*.psd
+
+# OS & Env
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
